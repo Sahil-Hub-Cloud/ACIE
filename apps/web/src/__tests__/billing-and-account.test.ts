@@ -181,6 +181,8 @@ describe('formatPRComment branding entitlement', () => {
     totalImpactedFiles: 1,
     entryPointsAffected: false,
     recommendations: [],
+    testSelection: [],
+    reviewerSuggestions: [],
   };
 
   it('includes upgrade link on free tier (branded: true)', () => {
