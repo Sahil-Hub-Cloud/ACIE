@@ -73,7 +73,7 @@ const analysisRow = {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   process.env.JWT_SECRET = SECRET;
 });
 
@@ -192,6 +192,23 @@ describe('POST /api/repos', () => {
 
     const body = await response.json();
     expect(body.full_name).toBe('acme/widgets');
+  });
+
+  it('enforces the free-tier single-repo limit when user already has a repo', async () => {
+    vi.mocked(get).mockResolvedValue(undefined);
+    vi.mocked(all).mockResolvedValue([{ id: 3 }]);
+
+    const response = await createRepo(
+      jsonRequest('http://localhost/api/repos', 'POST', {
+        name: 'second-repo',
+        owner: 'acme',
+        url: 'https://github.com/acme/second-repo',
+      })
+    );
+    expect(response.status).toBe(402);
+    const body = await response.json();
+    expect(body.code).toBe('REPO_LIMIT_REACHED');
+    expect(run).not.toHaveBeenCalled();
   });
 });
 
