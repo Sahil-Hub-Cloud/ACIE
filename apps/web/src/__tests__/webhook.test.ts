@@ -445,4 +445,21 @@ describe('webhook credential policy', () => {
       installFetchMock();
     }
   });
+
+  it('enforces free tier single-repository limit on additional installation repos', async () => {
+    dbState.handlers.push((sql) => {
+      if (sql.includes('SELECT full_name FROM repos WHERE installation_id = ?')) {
+        return { rows: [{ full_name: 'acme/first-repo' }], rowsAffected: 0 };
+      }
+      return undefined;
+    });
+
+    const response = await POST(signedRequest('pull_request', PR_PAYLOAD));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.limited).toBe(true);
+    expect(body.planTier).toBe('free');
+    expect(body.repoLimit).toBe(1);
+    expect(calls.length).toBe(0);
+  });
 });

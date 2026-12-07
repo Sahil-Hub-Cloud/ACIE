@@ -8,6 +8,7 @@ import {
 } from '../../../lib/authz';
 import { mapRepo, RepoRow } from '../../../lib/repo-shape';
 import { CONTRACT_HEADERS } from '../../../lib/analysis-contract';
+import { getEntitlements, normalizePlanTier } from '../../../lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +56,36 @@ export async function POST(req: Request) {
 
   const fullName = `${owner}/${name}`;
   const isMonorepo = body.isMonorepo === true || body.isMonorepo === 'true' ? 1 : 0;
+
+  try {
+    const sub = await get<{ plan_tier?: string | null }>(
+      `SELECT plan_tier FROM subscriptions
+       WHERE user_id = ? AND status = 'active'
+       ORDER BY id DESC LIMIT 1`,
+      [user.userId]
+    );
+    const planTier = normalizePlanTier(sub?.plan_tier);
+    const entitlements = getEntitlements(planTier);
+    if (entitlements.repoLimit !== null) {
+      const existingRepos = await all<{ id: number }>(
+        'SELECT id FROM repos WHERE created_by_user_id = ?',
+        [user.userId]
+      );
+      if (Array.isArray(existingRepos) && existingRepos.length >= entitlements.repoLimit) {
+        return NextResponse.json(
+          {
+            message: `Repository limit reached for the ${planTier} plan (max ${entitlements.repoLimit}). Upgrade your plan to add more repositories.`,
+            code: 'REPO_LIMIT_REACHED',
+            planTier,
+            repoLimit: entitlements.repoLimit,
+          },
+          { status: 402 }
+        );
+      }
+    }
+  } catch {
+    /* allow insert when billing tables are unavailable */
+  }
 
   try {
     await run(

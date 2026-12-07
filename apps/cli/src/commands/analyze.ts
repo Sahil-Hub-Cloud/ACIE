@@ -9,22 +9,38 @@ import { getDb, closeDb, AnalysisQueries, EdgeQueries } from '../utils/db';
 import { logger, formatRisk, formatScore } from '../utils/logger';
 
 /**
- * Read importer edges from the local SQLite graph for the given changed files.
- * These are the edges produced by `acie index` (tree-sitter + regex parser).
+ * Read importer edges from the local SQLite graph starting from changed files,
+ * traversing transitively up to maxDepth hops so multi-hop BFS sees full chains.
  */
-function getEdgesFromDb(db: Database.Database, changedFiles: string[]): GraphEdge[] {
+function getEdgesFromDb(db: Database.Database, changedFiles: string[], maxDepth = 5): GraphEdge[] {
   const edges: GraphEdge[] = [];
-  for (const targetFile of changedFiles) {
-    const importers = EdgeQueries.getImportersOf(db, targetFile);
-    for (const imp of importers) {
-      edges.push({
-        sourceFile: imp.source_file,
-        targetFile,
-        sourceSymbol: imp.source_symbol ?? null,
-        targetSymbol: imp.target_symbol ?? null,
-        edgeType: (imp.edge_type as GraphEdge['edgeType']) || 'imports',
-      });
+  const seenEdges = new Set<string>();
+  const visited = new Set<string>(changedFiles);
+  let frontier = [...changedFiles];
+
+  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
+    const nextFrontier: string[] = [];
+    for (const targetFile of frontier) {
+      const importers = EdgeQueries.getImportersOf(db, targetFile);
+      for (const imp of importers) {
+        const edgeKey = `${imp.source_file}->${targetFile}:${imp.source_symbol ?? ''}:${imp.target_symbol ?? ''}:${imp.edge_type ?? ''}`;
+        if (!seenEdges.has(edgeKey)) {
+          seenEdges.add(edgeKey);
+          edges.push({
+            sourceFile: imp.source_file,
+            targetFile,
+            sourceSymbol: imp.source_symbol ?? null,
+            targetSymbol: imp.target_symbol ?? null,
+            edgeType: (imp.edge_type as GraphEdge['edgeType']) || 'imports',
+          });
+        }
+        if (!visited.has(imp.source_file)) {
+          visited.add(imp.source_file);
+          nextFrontier.push(imp.source_file);
+        }
+      }
     }
+    frontier = nextFrontier;
   }
   return edges;
 }
@@ -116,7 +132,27 @@ export const analyzeCommand = new Command('analyze')
         logger.dim('');
         logger.bold('Dependency Chain (top 5):');
         for (const node of result.dependencyChain.slice(0, 5)) {
-          console.log(`  ${'  '.repeat(node.depth)}└─ ${node.file}`);
+          const via =
+            node.proofPath && node.proofPath.length > 0
+              ? ` (${node.proofPath.map((p) => p.symbol).filter(Boolean).join(' -> ')})`
+              : '';
+          console.log(`  ${'  '.repeat(node.depth)}└─ ${node.file}${via}`);
+        }
+      }
+
+      if (result.testSelection && result.testSelection.length > 0) {
+        logger.dim('');
+        logger.bold('Suggested Tests:');
+        for (const t of result.testSelection.slice(0, 5)) {
+          console.log(`  - [${t.confidence}] ${t.testFile} (${t.reason})`);
+        }
+      }
+
+      if (result.reviewerSuggestions && result.reviewerSuggestions.length > 0) {
+        logger.dim('');
+        logger.bold('Suggested Reviewers:');
+        for (const r of result.reviewerSuggestions) {
+          console.log(`  - ${r.file}: ${r.reviewers.join(', ')} (${r.source})`);
         }
       }
 

@@ -11,7 +11,7 @@ import {
 import { resolveRepoToken, githubFetch, isGitHubAppConfigured } from '../../../../lib/github-app';
 import { evaluateGate, type GateEvaluationResult, type PlanTier } from '@acie/engine/scoring';
 import { normalizeGatePathRules } from '../../../../lib/repo-shape';
-import { normalizePlanTier } from '../../../../lib/entitlements';
+import { getEntitlements, normalizePlanTier } from '../../../../lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 // Analysis fans out to several GitHub API calls; give it room to finish.
@@ -744,6 +744,66 @@ async function processEvent(
     const prNumber: number = pr.number;
     const installationId: number | undefined = payload.installation?.id;
 
+    // Resolve plan tier from active subscription (or repo row fallback) and enforce repo limit.
+    let activePlanTier: PlanTier = 'free';
+    let overRepoLimit = false;
+    let activeRepoLimit: number | null = getEntitlements('free').repoLimit;
+    try {
+      const sub = await get<{ plan_tier?: string | null; status?: string | null }>(
+        `SELECT plan_tier, status FROM subscriptions
+         WHERE status = 'active'
+           AND ((installation_id IS NOT NULL AND installation_id = ?) OR account_login = ?)
+         ORDER BY id DESC LIMIT 1`,
+        [installationId ?? -1, owner]
+      );
+      if (sub?.plan_tier) {
+        activePlanTier = normalizePlanTier(sub.plan_tier);
+      } else {
+        const existingRepo = await get<{ plan_tier?: string | null }>(
+          'SELECT plan_tier FROM repos WHERE full_name = ?',
+          [repoFullName]
+        );
+        if (existingRepo?.plan_tier) {
+          activePlanTier = normalizePlanTier(existingRepo.plan_tier);
+        }
+      }
+
+      const entitlements = getEntitlements(activePlanTier);
+      activeRepoLimit = entitlements.repoLimit;
+      if (installationId && entitlements.repoLimit !== null) {
+        const db = getDb();
+        if (db) {
+          const installed = await db.execute({
+            sql: 'SELECT full_name FROM repos WHERE installation_id = ? ORDER BY id ASC',
+            args: [installationId],
+          });
+          const allowedNames = (installed.rows ?? [])
+            .map((r) => String((r as Record<string, unknown>).full_name ?? ''))
+            .filter(Boolean);
+          if (
+            allowedNames.length >= entitlements.repoLimit &&
+            !allowedNames.slice(0, entitlements.repoLimit).includes(repoFullName)
+          ) {
+            overRepoLimit = true;
+          }
+        }
+      }
+    } catch {
+      /* fail open to free-tier defaults when billing tables are unavailable */
+    }
+
+    if (overRepoLimit) {
+      return NextResponse.json({
+        ok: true,
+        limited: true,
+        reason: `Plan repository limit reached (${activePlanTier}: max ${activeRepoLimit})`,
+        planTier: activePlanTier,
+        repoLimit: activeRepoLimit,
+        repo: repoFullName,
+        prNumber,
+      });
+    }
+
     if (!isGitHubAppConfigured() && !process.env.GITHUB_TOKEN) {
       return NextResponse.json(
         { error: 'No GitHub credentials configured. Set GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY, or GITHUB_TOKEN.' },
@@ -839,8 +899,8 @@ async function processEvent(
 
     const result = calculateBlastRadiusInMemory(filenames, changedSymbols, edges, testFiles, codeowners);
 
-    // Load per-repo gate configuration (defaults to advisory free tier if absent).
-    let planTier: PlanTier = 'free';
+    // Load per-repo gate configuration (defaults to advisory / subscription tier if absent).
+    let planTier: PlanTier = activePlanTier;
     let gateEnabled = false;
     let gateThreshold = 75;
     let pathRules = [] as ReturnType<typeof normalizeGatePathRules>;
@@ -855,7 +915,9 @@ async function processEvent(
         [repoFullName]
       );
       if (repoPolicy) {
-        planTier = normalizePlanTier(repoPolicy.plan_tier);
+        if (planTier === 'free' && repoPolicy.plan_tier) {
+          planTier = normalizePlanTier(repoPolicy.plan_tier);
+        }
         gateEnabled = Boolean(repoPolicy.gate_enabled);
         if (typeof repoPolicy.gate_threshold === 'number' && Number.isFinite(repoPolicy.gate_threshold)) {
           gateThreshold = repoPolicy.gate_threshold;
@@ -866,6 +928,7 @@ async function processEvent(
       /* gracefully fall back to advisory when policy columns are unavailable */
     }
 
+    const entitlements = getEntitlements(planTier);
     const gate = evaluateGate({
       riskScore: result.riskScore,
       changedFiles: filenames,
@@ -875,7 +938,9 @@ async function processEvent(
       pathRules,
     });
 
-    const comment = formatPRComment(prNumber, filenames, result, gate);
+    const comment = formatPRComment(prNumber, filenames, result, gate, {
+      branded: entitlements.brandedComment,
+    });
 
     // Post Check Run — awaited so Vercel cannot abort it when the serverless
     // function freezes on response return.
