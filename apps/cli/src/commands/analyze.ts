@@ -1,11 +1,33 @@
 import { Command } from 'commander';
 import * as path from 'path';
 import chalk from 'chalk';
+import Database from 'better-sqlite3';
 import { getChangedFilesFromPR, getFilePatch } from '../utils/git';
 import { analyzeChangedFiles } from '../core/diff-analyzer';
-import { calculateBlastRadius } from '../core/blast-radius';
-import { getDb, closeDb, AnalysisQueries } from '../utils/db';
+import { calculateBlastRadius, type BlastRadiusInput, type GraphEdge } from '@acie/engine/graph';
+import { getDb, closeDb, AnalysisQueries, EdgeQueries } from '../utils/db';
 import { logger, formatRisk, formatScore } from '../utils/logger';
+
+/**
+ * Read importer edges from the local SQLite graph for the given changed files.
+ * These are the edges produced by `acie index` (tree-sitter + regex parser).
+ */
+function getEdgesFromDb(db: Database.Database, changedFiles: string[]): GraphEdge[] {
+  const edges: GraphEdge[] = [];
+  for (const targetFile of changedFiles) {
+    const importers = EdgeQueries.getImportersOf(db, targetFile);
+    for (const imp of importers) {
+      edges.push({
+        sourceFile: imp.source_file,
+        targetFile,
+        sourceSymbol: imp.source_symbol ?? null,
+        targetSymbol: imp.target_symbol ?? null,
+        edgeType: (imp.edge_type as GraphEdge['edgeType']) || 'imports',
+      });
+    }
+  }
+  return edges;
+}
 
 export const analyzeCommand = new Command('analyze')
   .description('Analyze git changes or a PR blast radius')
@@ -62,9 +84,15 @@ export const analyzeCommand = new Command('analyze')
 
       logger.info(`Extracted ${changedSymbols.length} changed exports.`);
 
-      // Compute blast radius
+      // Compute blast radius using the shared engine (single source of truth)
       logger.info('Calculating blast propagation...');
-      const result = await calculateBlastRadius(changedSymbols, db);
+      const edges = getEdgesFromDb(db, files.map(f => f.filename));
+      const input: BlastRadiusInput = {
+        changedFiles: files.map(f => f.filename),
+        changedSymbols,
+        edges,
+      };
+      const result = calculateBlastRadius(input);
 
       // Print CLI output
       logger.dim('');

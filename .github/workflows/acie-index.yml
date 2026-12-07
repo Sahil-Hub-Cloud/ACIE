@@ -43,7 +43,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build CLI
-        run: pnpm --filter @acie/cli build
+        run: pnpm --filter @acie/cli... build
 
       # Local graph only: nothing to post back to a backend yet.
       - name: Index repository

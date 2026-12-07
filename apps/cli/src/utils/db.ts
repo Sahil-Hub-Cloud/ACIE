@@ -174,8 +174,8 @@ export const EdgeQueries = {
     db.prepare('DELETE FROM edges WHERE source_file = ?').run(filePath);
   },
 
-  getImportersOf(db: Database.Database, targetFile: string): Array<{ source_file: string; source_symbol?: string; target_symbol?: string }> {
-    return db.prepare('SELECT source_file, source_symbol, target_symbol FROM edges WHERE target_file = ?').all(targetFile) as Array<{ source_file: string; source_symbol?: string; target_symbol?: string }>;
+  getImportersOf(db: Database.Database, targetFile: string): Array<{ source_file: string; source_symbol?: string; target_symbol?: string; edge_type?: string }> {
+    return db.prepare('SELECT source_file, source_symbol, target_symbol, edge_type FROM edges WHERE target_file = ?').all(targetFile) as Array<{ source_file: string; source_symbol?: string; target_symbol?: string; edge_type?: string }>;
   },
 
   getImportsFrom(db: Database.Database, sourceFile: string): Array<{ target_file: string; source_symbol?: string; target_symbol?: string }> {
