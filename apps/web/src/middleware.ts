@@ -82,5 +82,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/repos/:path*', '/analysis/:path*', '/graph/:path*', '/settings/:path*'],
+  matcher: ['/repos/:path*', '/analysis/:path*', '/calibration/:path*', '/graph/:path*', '/settings/:path*'],
 };

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ApiClient } from '../lib/api';
 import {
@@ -10,7 +11,6 @@ import {
   AlertTriangle,
   ChevronRight,
   Github,
-  ExternalLink,
   ArrowRight,
   Eye,
   BarChart3,
@@ -47,6 +47,12 @@ export default function LandingPage() {
           ACIE
         </div>
         <div className="flex items-center gap-4">
+          <Link
+            href="/pricing"
+            className="text-slate-400 hover:text-white transition-colors text-sm font-medium"
+          >
+            Pricing
+          </Link>
           <a
             href="https://github.com/Sahil-Hub-Cloud/ACIE"
             target="_blank"
@@ -69,18 +75,18 @@ export default function LandingPage() {
       <section className="relative z-10 max-w-5xl mx-auto px-6 pt-20 pb-16 text-center">
         <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-accent/30 bg-accent/10 text-accent text-xs font-bold mb-8 tracking-wider">
           <Zap className="w-3 h-3" />
-          AI-POWERED BLAST RADIUS ANALYSIS
+          STRUCTURAL BLAST RADIUS FOR TYPESCRIPT MONOREPOS
         </div>
 
         <h1 className="text-4xl md:text-6xl lg:text-7xl font-black leading-[1.05] tracking-tight mb-6">
-          <span className="grad-txt">Google Maps</span>
+          <span className="grad-txt">Know What Breaks</span>
           <br />
-          <span className="text-white/60">for Your Codebase</span>
+          <span className="text-white/60">Before You Merge</span>
         </h1>
 
         <p className="text-slate-400 text-lg md:text-xl max-w-2xl mx-auto mb-10 leading-relaxed">
-          See what your code breaks <em>before</em> you merge. ACIE analyzes every
-          Pull Request and shows you the exact blast radius of every change.
+          Deterministic AST dependency graphs, 0–100 structural risk scoring,
+          and CI merge gates for TypeScript &amp; JavaScript monorepos.
         </p>
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
@@ -261,16 +267,29 @@ export default function LandingPage() {
               <Github className="w-3.5 h-3.5" />
               GitHub
             </a>
-            <a href="#" className="hover:text-white transition-colors">
+            <Link href="/pricing" className="hover:text-white transition-colors">
+              Pricing
+            </Link>
+            <Link href="/security" className="hover:text-white transition-colors">
+              Security
+            </Link>
+            <Link href="/legal/privacy" className="hover:text-white transition-colors">
+              Privacy
+            </Link>
+            <Link href="/legal/terms" className="hover:text-white transition-colors">
+              Terms
+            </Link>
+            <a
+              href="https://github.com/Sahil-Hub-Cloud/ACIE#readme"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
               Docs
-            </a>
-            <a href="#" className="hover:text-white transition-colors flex items-center gap-1">
-              Twitter
-              <ExternalLink className="w-3 h-3" />
             </a>
           </div>
           <p className="text-slate-700 text-[10px] font-mono tracking-wider">
-            © 2026 ACIE — AI Change Impact Engine
+            © 2026 ACIE — Structural Change Impact Engine
           </p>
         </div>
       </footer>

@@ -85,6 +85,21 @@ describe('parseFileRegex', () => {
     expect(main).toHaveLength(1);
     expect(main[0].isExported).toBe(true);
   });
+
+  it('captures import source/target symbols on named imports', () => {
+    const result = parseFileRegex(fileA, FIXTURE_A, tmpRoot);
+    const bEdges = edgeTo(result, fileB);
+    expect(bEdges).toHaveLength(1);
+    expect(bEdges[0].sourceSymbol).toBe('y');
+    expect(bEdges[0].targetSymbol).toBe('y');
+    expect(bEdges[0].edgeType).toBe('imports');
+
+    const cEdges = edgeTo(result, fileC);
+    expect(cEdges).toHaveLength(1);
+    expect(cEdges[0].sourceSymbol).toBe('z');
+    expect(cEdges[0].targetSymbol).toBe('z');
+    expect(cEdges[0].edgeType).toBe('re-exports');
+  });
 });
 
 describeAst('parseFileAST', () => {

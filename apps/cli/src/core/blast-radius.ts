@@ -1,125 +1,88 @@
 import Database from 'better-sqlite3';
 import type { BlastRadiusResult, ChangedSymbol } from '@acie/shared';
+import {
+  calculateBlastRadius as runEngineBlastRadius,
+  type GraphEdge,
+} from '@acie/engine/graph';
 import { EdgeQueries } from '../utils/db';
-import { scoreRisk, isEntryPoint, detectService, generateRecommendations } from './risk-scorer';
 
 const MAX_DEPTH = 10;
 
-interface BFSNode {
-  file: string;
-  depth: number;
-  symbols: string[];
+function collectEdgesFromDb(changedFiles: string[], db: Database.Database): GraphEdge[] {
+  // Fast path: real SQLite database has EdgeQueries.getAll(db).
+  if (typeof EdgeQueries.getAll === 'function') {
+    const rows = EdgeQueries.getAll(db) as Array<{
+      source_file: string;
+      target_file: string;
+      source_symbol?: string | null;
+      target_symbol?: string | null;
+      edge_type?: string | null;
+    }>;
+    return rows.map(row => ({
+      sourceFile: row.source_file,
+      targetFile: row.target_file,
+      sourceSymbol: row.source_symbol ?? null,
+      targetSymbol: row.target_symbol ?? null,
+      edgeType: (row.edge_type as GraphEdge['edgeType']) || 'imports',
+    }));
+  }
+
+  // Compatibility path for mocked unit tests that only stub EdgeQueries.getImportersOf.
+  const edges: GraphEdge[] = [];
+  const visited = new Set<string>();
+  const queue: Array<{ file: string; depth: number }> = changedFiles.map(file => ({ file, depth: 0 }));
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (visited.has(current.file)) continue;
+    visited.add(current.file);
+    if (current.depth >= MAX_DEPTH) continue;
+
+    const importers = EdgeQueries.getImportersOf(db, current.file);
+    for (const imp of importers) {
+      edges.push({
+        sourceFile: imp.source_file,
+        targetFile: current.file,
+        sourceSymbol: imp.source_symbol ?? null,
+        targetSymbol: imp.target_symbol ?? null,
+        edgeType: 'imports',
+      });
+      if (!visited.has(imp.source_file)) {
+        queue.push({ file: imp.source_file, depth: current.depth + 1 });
+      }
+    }
+  }
+  return edges;
 }
 
 /**
- * Calculate blast radius for a set of changed symbols using BFS on the import graph.
- * Returns all downstream dependents, grouped by service, with risk score.
+ * Calculate blast radius for a set of changed symbols by loading edges from
+ * SQLite and delegating to the single `@acie/engine` graph engine.
  */
 export async function calculateBlastRadius(
   changedSymbols: ChangedSymbol[],
   db: Database.Database
 ): Promise<BlastRadiusResult & { recommendations: string[] }> {
-  // Get unique changed files
   const changedFiles = [...new Set(changedSymbols.map(s => s.filePath))];
-
-  // BFS traversal
-  const visited = new Set<string>();
-  const dependencyChain: Array<{ file: string; depth: number; symbols: string[] }> = [];
-  const queue: BFSNode[] = changedFiles.map(f => ({
-    file: f,
-    depth: 0,
-    symbols: changedSymbols.filter(s => s.filePath === f).map(s => s.symbolName),
-  }));
-
-  let entryPointsAffected = false;
-  const serviceMap = new Map<string, Set<string>>(); // service -> entry points
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-
-    if (visited.has(current.file)) continue;
-    visited.add(current.file);
-
-    // Check if this is an entry point
-    if (isEntryPoint(current.file)) {
-      entryPointsAffected = true;
-      const service = detectService(current.file);
-      if (!serviceMap.has(service)) serviceMap.set(service, new Set());
-      serviceMap.get(service)!.add(current.file);
-    }
-
-    // Add to chain (exclude the original changed files from the chain)
-    if (current.depth > 0) {
-      dependencyChain.push({
-        file: current.file,
-        depth: current.depth,
-        symbols: current.symbols,
-      });
-    }
-
-    // Stop if max depth reached
-    if (current.depth >= MAX_DEPTH) continue;
-
-    // Find all files that import the current file
-    const importers = EdgeQueries.getImportersOf(db, current.file);
-
-    for (const { source_file } of importers) {
-      if (!visited.has(source_file)) {
-        queue.push({
-          file: source_file,
-          depth: current.depth + 1,
-          symbols: current.symbols, // Propagate symbol names
-        });
-      }
-    }
-  }
-
-  // Also detect services for all impacted files
-  for (const { file } of dependencyChain) {
-    const service = detectService(file);
-    if (!serviceMap.has(service)) {
-      serviceMap.set(service, new Set());
-    }
-    if (isEntryPoint(file)) {
-      serviceMap.get(service)!.add(file);
-    }
-  }
-
-  // Build impacted services list
-  const impactedServices = Array.from(serviceMap.entries()).map(([name, eps]) => ({
-    name,
-    entryPoints: Array.from(eps),
-    trafficPerHour: 0, // Would be populated from traffic fetcher
-  }));
-
-  // Calculate max depth
-  const maxDepth = dependencyChain.reduce((max, node) => Math.max(max, node.depth), 0);
-
-  // Score the risk
-  const { score, level } = scoreRisk({
-    impactedFilesCount: dependencyChain.length,
-    impactedServicesCount: impactedServices.length,
-    entryPointsAffected,
-    maxDepth,
-    changedSymbolsCount: changedSymbols.length,
-  });
-
-  // Generate recommendations
-  const recommendations = generateRecommendations({
-    riskLevel: level,
-    entryPointsAffected,
-    impactedServicesCount: impactedServices.length,
+  const edges = collectEdgesFromDb(changedFiles, db);
+  const engineResult = runEngineBlastRadius({
+    changedFiles,
     changedSymbols,
+    edges,
   });
 
   return {
-    riskScore: score,
-    riskLevel: level,
-    impactedServices,
-    dependencyChain,
-    totalImpactedFiles: dependencyChain.length,
-    entryPointsAffected,
-    recommendations,
+    riskScore: engineResult.riskScore,
+    riskLevel: engineResult.riskLevel,
+    impactedServices: engineResult.impactedServices.map(s => ({
+      name: s.name,
+      entryPoints: s.entryPoints,
+      trafficPerHour: 0,
+    })),
+    dependencyChain: engineResult.dependencyChain,
+    totalImpactedFiles: engineResult.totalImpactedFiles,
+    entryPointsAffected: engineResult.entryPointsAffected,
+    recommendations: engineResult.recommendations,
   };
 }
 
@@ -182,5 +145,5 @@ ${chainList || '  - No downstream dependencies found'}
 ${recsList}
 
 ---
-<sub>Generated by [ACIE 2.0](https://github.com/Sahil-Hub-Cloud/ACIE) — AI Change Impact Engine</sub>`;
+<sub>Generated by [ACIE](https://github.com/Sahil-Hub-Cloud/ACIE) — Structural Blast Radius Engine</sub>`;
 }

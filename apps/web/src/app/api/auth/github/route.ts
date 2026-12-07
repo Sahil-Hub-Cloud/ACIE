@@ -4,9 +4,6 @@ import { run, get } from '../../../../lib/db';
 import { readCookie, setSessionCookie } from '../../../../lib/session';
 import type { User } from '../../../../lib/types';
 
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) console.warn('[ACIE] JWT_SECRET not set — auth will fail in production.');
-
 const GITHUB_CLIENT_ID =
   process.env.GITHUB_CLIENT_ID || process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
 const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET;
@@ -44,7 +41,8 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!JWT_SECRET) {
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) {
       return fail('Server is missing JWT_SECRET. Sessions cannot be signed.', 503);
     }
 
@@ -96,18 +94,63 @@ export async function POST(req: Request) {
     }
 
     // 3. Upsert user in database (best-effort; DB may be unconfigured)
+    // Never select `access_token` into the response payload returned to the browser.
+    interface DbUserRow {
+      id: number;
+      github_id: number;
+      username: string;
+      email: string | null;
+      avatar_url: string | null;
+      role: User['role'];
+      created_at: string;
+    }
+    const USER_COLS = 'id, github_id, username, email, avatar_url, role, created_at';
+    const toPublicUser = (row: DbUserRow): User => ({
+      id: Number(row.id),
+      githubId: Number(row.github_id),
+      username: row.username,
+      email: row.email ?? null,
+      avatarUrl: row.avatar_url ?? null,
+      role: row.role ?? 'developer',
+      createdAt: row.created_at ?? '',
+    });
+
     let user: User | undefined;
     try {
-      user = await get<User>('SELECT * FROM users WHERE github_id = ?', [githubUser.id]);
+      let row = await get<DbUserRow>(
+        `SELECT ${USER_COLS} FROM users WHERE github_id = ?`,
+        [githubUser.id]
+      );
 
-      if (!user) {
+      if (!row) {
         await run(
-          `INSERT INTO users (github_id, username, email, avatar_url, role)
-           VALUES (?, ?, ?, ?, 'developer')`,
-          [githubUser.id, githubUser.login, githubUser.email, githubUser.avatar_url]
+          `INSERT INTO users (github_id, username, email, avatar_url, role, access_token)
+           VALUES (?, ?, ?, ?, 'developer', ?)`,
+          [githubUser.id, githubUser.login, githubUser.email, githubUser.avatar_url, accessToken]
         );
-        user = await get<User>('SELECT * FROM users WHERE github_id = ?', [githubUser.id]);
+        row = await get<DbUserRow>(
+          `SELECT ${USER_COLS} FROM users WHERE github_id = ?`,
+          [githubUser.id]
+        );
+      } else {
+        // Refresh the stored OAuth token and profile fields on every sign-in.
+        try {
+          await run(
+            `UPDATE users
+                SET username = ?, email = ?, avatar_url = ?, access_token = ?
+              WHERE github_id = ?`,
+            [githubUser.login, githubUser.email, githubUser.avatar_url, accessToken, githubUser.id]
+          );
+          row = (await get<DbUserRow>(
+            `SELECT ${USER_COLS} FROM users WHERE github_id = ?`,
+            [githubUser.id]
+          )) ?? row;
+        } catch {
+          /* best-effort */
+        }
       }
+
+      if (row) user = toPublicUser(row);
     } catch (dbError) {
       console.warn('[ACIE] User persistence skipped:', (dbError as Error).message);
     }
@@ -129,7 +172,7 @@ export async function POST(req: Request) {
     //    client-side script can never read or exfiltrate it.
     const token = jwt.sign(
       { userId: user.id, username: user.username, role: user.role },
-      JWT_SECRET,
+      jwtSecret,
       { expiresIn: '7d' }
     );
 

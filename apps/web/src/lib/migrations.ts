@@ -131,6 +131,137 @@ const MIGRATIONS: Migration[] = [
       await addColumnIfMissing(db, 'analyses', 'pr_updated_at', 'TEXT');
     },
   },
+  {
+    id: '0003_user_github_token',
+    async up(db) {
+      // The GitHub OAuth access token issued at sign-in. Stored so the setup
+      // callback can prove the *user* (not just the app) can reach an
+      // installation via GET /user/installations — closing the tenancy hijack
+      // where any logged-in user could claim another org's installation.
+      await addColumnIfMissing(db, 'users', 'access_token', 'TEXT');
+    },
+  },
+  {
+    id: '0004_repo_graphs',
+    async up(db) {
+      // Stored dependency graphs indexed by CI. The webhook queries this
+      // instead of GitHub code search, eliminating API limits, garbage edges
+      // on monorepos, and the 60s timeout cliff.
+      await exec(
+        db,
+        `CREATE TABLE IF NOT EXISTS repo_graphs (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           repo_id INTEGER NOT NULL,
+           repo_full_name TEXT NOT NULL,
+           sha TEXT NOT NULL,
+           nodes TEXT NOT NULL,
+           edges TEXT NOT NULL,
+           indexed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+           UNIQUE(repo_full_name, sha)
+         )`
+      );
+      await exec(
+        db,
+        `CREATE INDEX IF NOT EXISTS idx_repo_graphs_repo_sha
+           ON repo_graphs(repo_full_name, sha)`
+      );
+    },
+  },
+  {
+    id: '0005_gate_mode_and_calibration',
+    async up(db) {
+      // Per-repo gate policy and plan tier (monetization wedge: Free = advisory,
+      // Pro/Enterprise = blocking Check Run above threshold / path rule).
+      await addColumnIfMissing(db, 'repos', 'plan_tier', "TEXT NOT NULL DEFAULT 'free'");
+      await addColumnIfMissing(db, 'repos', 'gate_enabled', 'INTEGER NOT NULL DEFAULT 0');
+      await addColumnIfMissing(db, 'repos', 'gate_threshold', 'INTEGER NOT NULL DEFAULT 75');
+      await addColumnIfMissing(db, 'repos', 'gate_path_rules', 'TEXT');
+
+      // Real-world PR/merge outcomes for calibration (precision / recall).
+      await exec(
+        db,
+        `CREATE TABLE IF NOT EXISTS outcomes (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           repo_id INTEGER,
+           repo_full_name TEXT NOT NULL,
+           analysis_id INTEGER,
+           pr_number INTEGER,
+           commit_sha TEXT,
+           kind TEXT NOT NULL,
+           source TEXT NOT NULL DEFAULT 'manual',
+           risk_score INTEGER,
+           notes TEXT,
+           created_by_user_id INTEGER,
+           created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+         )`
+      );
+      await exec(
+        db,
+        `CREATE INDEX IF NOT EXISTS idx_outcomes_repo ON outcomes(repo_full_name, pr_number)`
+      );
+
+      await exec(
+        db,
+        `CREATE TABLE IF NOT EXISTS calibration_runs (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           repo_full_name TEXT NOT NULL,
+           sample_size INTEGER NOT NULL,
+           threshold INTEGER NOT NULL,
+           true_positives INTEGER NOT NULL,
+           false_positives INTEGER NOT NULL,
+           false_negatives INTEGER NOT NULL,
+           true_negatives INTEGER NOT NULL,
+           precision REAL,
+           recall REAL,
+           created_by_user_id INTEGER,
+           created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+         )`
+      );
+    },
+  },
+  {
+    id: '0006_billing_and_entitlements',
+    async up(db) {
+      await exec(
+        db,
+        `CREATE TABLE IF NOT EXISTS subscriptions (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           user_id INTEGER,
+           installation_id INTEGER,
+           account_login TEXT,
+           provider TEXT NOT NULL,
+           external_customer_id TEXT,
+           external_subscription_id TEXT UNIQUE,
+           plan_tier TEXT NOT NULL DEFAULT 'free',
+           status TEXT NOT NULL DEFAULT 'active',
+           repo_limit INTEGER NOT NULL DEFAULT 1,
+           current_period_end TEXT,
+           created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+         )`
+      );
+      await exec(
+        db,
+        `CREATE INDEX IF NOT EXISTS idx_subscriptions_installation
+           ON subscriptions(installation_id, status)`
+      );
+
+      await exec(
+        db,
+        `CREATE TABLE IF NOT EXISTS usage_events (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           repo_full_name TEXT NOT NULL,
+           event_type TEXT NOT NULL,
+           created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+         )`
+      );
+      await exec(
+        db,
+        `CREATE INDEX IF NOT EXISTS idx_usage_events_repo
+           ON usage_events(repo_full_name, created_at)`
+      );
+    },
+  },
 ];
 
 export async function applyMigrations(db: Client): Promise<void> {

@@ -4,15 +4,26 @@ import { ApiClient } from '../lib/api';
 interface ReposState {
   repos: any[];
   activeRepo: any | null;
-  graph: { nodes: any[]; edges: any[]; services: any[] } | null;
+  graph: { nodes: any[]; edges: any[]; services: any[]; source?: string; note?: string } | null;
   loading: boolean;
   error: string | null;
+  indexingNote: string | null;
   fetchRepos: () => Promise<void>;
   fetchRepo: (id: number) => Promise<void>;
   fetchGraph: (id: number) => Promise<void>;
   addRepo: (data: any) => Promise<void>;
   removeRepo: (id: number) => Promise<void>;
   indexRepo: (id: number) => Promise<void>;
+  updateRepoGate: (
+    id: number,
+    data: {
+      plan_tier?: 'free' | 'hobby' | 'team' | 'pro' | 'enterprise';
+      gate_enabled?: boolean;
+      gate_threshold?: number;
+      gate_path_rules?: Array<{ pattern: string; threshold: number }>;
+    }
+  ) => Promise<void>;
+  clearIndexingNote: () => void;
 }
 
 export const useRepos = create<ReposState>((set, get) => ({
@@ -21,9 +32,10 @@ export const useRepos = create<ReposState>((set, get) => ({
   graph: null,
   loading: false,
   error: null,
+  indexingNote: null,
 
   fetchRepos: async () => {
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, indexingNote: null });
     try {
       const repos = await ApiClient.getRepos();
       set({ repos, loading: false });
@@ -76,11 +88,30 @@ export const useRepos = create<ReposState>((set, get) => ({
   },
 
   indexRepo: async (id: number) => {
-    set({ error: null });
+    set({ error: null, indexingNote: null });
     try {
       await ApiClient.indexRepo(id);
-    } catch (err) {
-      set({ error: (err as Error).message });
+    } catch (err: any) {
+      const message = err?.message || '';
+      // 501 means server-side indexing isn't available yet (it runs in the
+      // CLI). That's expected, not a grid-breaking error — surface it as a
+      // repo-scoped hint instead of hiding the entire repo list.
+      if (/501/.test(message) || message.includes('not available yet')) {
+        set({ indexingNote: 'Server-side indexing is not available yet. Run `acie index` locally.' });
+        return;
+      }
+      set({ error: message || 'Indexing failed' });
     }
   },
+
+  updateRepoGate: async (id, data) => {
+    set({ error: null });
+    const updated = await ApiClient.updateRepoGate(id, data);
+    set((state) => ({
+      activeRepo: state.activeRepo?.id === id ? updated : state.activeRepo,
+      repos: state.repos.map((r) => (r.id === id ? updated : r)),
+    }));
+  },
+
+  clearIndexingNote: () => set({ indexingNote: null }),
 }));

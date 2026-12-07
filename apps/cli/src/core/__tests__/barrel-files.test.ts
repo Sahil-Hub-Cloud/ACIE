@@ -79,7 +79,11 @@ describeAst('parseFileAST with barrel files and path aliases', () => {
     const relativeBarrel = path.relative(tmpRoot, barrelPath).replace(/\\/g, '/');
     console.log('Looking for edges to:', relativeBarrel);
     console.log('Actual imports:', result.imports.map(i => i.targetFile));
-    expect(edgeTo(result, relativeBarrel, tmpRoot)).toHaveLength(1);
+    // Symbol-level edges: one per named import specifier (getUser and User),
+    // both resolving to the same barrel file.
+    const barrelEdges = edgeTo(result, relativeBarrel, tmpRoot);
+    expect(barrelEdges).toHaveLength(2);
+    expect(barrelEdges.map(e => e.targetSymbol).sort()).toEqual(['User', 'getUser']);
   });
 });
 

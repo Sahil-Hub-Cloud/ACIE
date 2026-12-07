@@ -1,12 +1,15 @@
 'use client';
 
-import { Shield, Database, Github, Terminal } from 'lucide-react';
+import { Shield, Database, Github, Terminal, Trash2 } from 'lucide-react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { ApiClient } from '../../../lib/api';
 import { useEffect, useState } from 'react';
 
 type IntegrationStatus = {
   oauth: { configured: boolean; clientId: string | null };
+  githubApp: { configured: boolean; slug: string | null; installUrl: string | null };
+  repoAccess: { configured: boolean; patFallback: boolean };
   webhooks: { configured: boolean };
   database: { configured: boolean };
   sessions: { configured: boolean };
@@ -30,6 +33,23 @@ function StatusPill({ ok, label }: { ok: boolean; label: string }) {
 export default function SettingsPage() {
   const [user, setUser] = useState<any>(null);
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const handleDeleteAccount = async () => {
+    if (!confirm('Delete your ACIE account, outcomes, and registered repository records? This cannot be undone.')) {
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      const res = await fetch('/api/account', { method: 'DELETE', credentials: 'include' });
+      if (res.ok) {
+        ApiClient.clearAuth();
+        window.location.href = '/login';
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   useEffect(() => {
     ApiClient.me({ redirectOn401: false })
@@ -128,8 +148,8 @@ export default function SettingsPage() {
           </h3>
           <div className="space-y-4">
             <div className="p-4 rounded-xl bg-white/5 border border-white/5 text-xs text-slate-400 leading-relaxed">
-              ACIE connects with GitHub using a **GitHub App definition**. When registered, it automatically hooks
-              into pull request payloads (`pull_request.opened` / `pull_request.synchronize`) and triggers analysis.
+              ACIE connects with GitHub using a GitHub App. When registered, it automatically hooks into pull
+              request payloads (pull_request.opened / pull_request.synchronize) and triggers analysis.
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -152,6 +172,34 @@ export default function SettingsPage() {
                       ? 'Connected'
                       : status
                       ? 'Not configured — set GITHUB_CLIENT_ID + GITHUB_CLIENT_SECRET'
+                      : 'Checking…'
+                  }
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 ml-1">GitHub App</div>
+                <StatusPill
+                  ok={status?.githubApp?.configured ?? false}
+                  label={
+                    status?.githubApp?.configured
+                      ? `Installed at ${status.githubApp.slug}`
+                      : status
+                      ? 'Not configured — set GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY'
+                      : 'Checking…'
+                  }
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Repo Access</div>
+                <StatusPill
+                  ok={status?.repoAccess?.configured ?? false}
+                  label={
+                    status?.repoAccess?.configured
+                      ? status.repoAccess.patFallback ? 'PAT fallback configured' : 'GitHub App installation token'
+                      : status
+                      ? 'No repo access — configure GitHub App or GITHUB_TOKEN'
                       : 'Checking…'
                   }
                 />
@@ -191,6 +239,30 @@ export default function SettingsPage() {
               <div><span className="text-accent">acie</span> analyze --base main --head HEAD</div>
             </div>
           </div>
+        </div>
+
+        {/* Security, Legal & Account Deletion */}
+        <div className="glass p-6 rounded-2xl md:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-rose-500/10">
+          <div className="space-y-1">
+            <h3 className="font-bold text-sm text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              Privacy &amp; Data Deletion
+            </h3>
+            <p className="text-xs text-slate-400">
+              Source code is never stored. Review our{' '}
+              <Link href="/security" className="text-accent underline">Security</Link>,{' '}
+              <Link href="/legal/privacy" className="text-accent underline">Privacy &amp; Refund</Link>, and{' '}
+              <Link href="/legal/terms" className="text-accent underline">Terms</Link>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleDeleteAccount}
+            disabled={deletingAccount}
+            className="px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500/20 text-xs font-bold shrink-0 disabled:opacity-50"
+          >
+            {deletingAccount ? 'Deleting...' : 'Delete Account & Data'}
+          </button>
         </div>
       </div>
     </div>

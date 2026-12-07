@@ -15,6 +15,7 @@ export const analyzeCommand = new Command('analyze')
   .option('--pr <number>', 'Associated PR number', '0')
   .option('--pr-url <url>', 'Associated PR URL', '')
   .option('--repo-id <id>', 'Repository ID in database', '1')
+  .option('--fail-on <threshold>', 'Fail CI (exit 1) when risk score >= threshold (gate mode)')
   .action(async (options) => {
     logger.header('ACIE Analyze');
 
@@ -114,6 +115,29 @@ export const analyzeCommand = new Command('analyze')
         blastRadius: result,
         recommendations: result.recommendations,
       });
+
+      // Gate mode: fail CI when risk score meets or exceeds the threshold.
+      // This is the enforcement layer that turns ACIE from a visibility tool
+      // into a merge gate.
+      if (options.failOn !== undefined) {
+        const failOn = Number(options.failOn);
+        if (!Number.isFinite(failOn) || failOn < 0 || failOn > 100) {
+          logger.error(`Invalid --fail-on threshold "${options.failOn}": expected a number between 0 and 100.`);
+          closeDb();
+          process.exit(1);
+        }
+        if (result.riskScore >= failOn) {
+          logger.dim('');
+          logger.error(
+            `❌ Gate failed: risk score ${result.riskScore}/100 meets or exceeds threshold ${failOn}/100.`
+          );
+          logger.error(
+            `   → Review impacted services and entry points before merging.`
+          );
+          closeDb();
+          process.exit(1);
+        }
+      }
 
       logger.success('Analysis completed successfully!');
 

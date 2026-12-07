@@ -117,6 +117,41 @@ export async function getInstallationToken(installationId: number): Promise<stri
   return data.token;
 }
 
+/**
+ * List the installation ids the authenticated GitHub user can access.
+ * Used by the setup callback to prove the caller (not just the app) is a
+ * member of the installation they're trying to claim — closing the tenancy
+ * hijack where any logged-in user could pass another org's installation_id.
+ */
+export async function listUserInstallations(accessToken: string): Promise<number[]> {
+  const ids: number[] = [];
+  const maxPages = 10;
+  try {
+    for (let page = 1; page <= maxPages; page++) {
+      const response = await fetch(
+        `${GITHUB_API}/user/installations?per_page=100&page=${page}`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': API_VERSION,
+          },
+        }
+      );
+      if (!response.ok) break;
+      const data = (await response.json()) as { installations?: Array<{ id: number }> };
+      const batch = (data.installations ?? [])
+        .map(i => i.id)
+        .filter((id): id is number => Boolean(id));
+      ids.push(...batch);
+      if ((data.installations?.length ?? 0) < 100) break;
+    }
+    return ids;
+  } catch {
+    return ids;
+  }
+}
+
 /** Which installation has access to this repo? Null when the app isn't installed. */
 export async function getRepoInstallationId(
   owner: string,

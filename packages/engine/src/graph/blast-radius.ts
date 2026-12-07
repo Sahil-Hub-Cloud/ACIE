@@ -93,6 +93,22 @@ function buildImporterMap(edges: GraphEdge[]): Map<string, Map<string, Array<{ s
   return map;
 }
 
+function stripCodeExt(filePath: string): string {
+  return filePath.replace(/\.(ts|tsx|js|jsx|mjs|cjs)$/, '');
+}
+
+function stripTestExt(testPath: string): string {
+  return testPath
+    .replace(/\/__tests__\//, '/')
+    .replace(/\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, '');
+}
+
+function isDirectTestOf(testFile: string, sourceFile: string): boolean {
+  const sourceBase = stripCodeExt(sourceFile);
+  const testBase = stripTestExt(testFile);
+  return testBase === sourceBase || testBase.endsWith(`/${sourceBase.split('/').pop()}`);
+}
+
 function extractTestSelection(
   changedFiles: string[],
   dependencyChain: BlastRadiusResult['dependencyChain'],
@@ -114,8 +130,7 @@ function extractTestSelection(
 
     // Direct test of changed file (high confidence)
     for (const changed of changedFiles) {
-      if (testFile.includes(changed.replace(/\.(ts|tsx|js|jsx)$/, '')) ||
-          changed.includes(testFile.replace(/\.(test|spec)\.(ts|tsx|js|jsx)$/, ''))) {
+      if (isDirectTestOf(testFile, changed)) {
         confidence = 'high';
         reasons.push(`Direct test of changed file \`${changed}\``);
         break;
@@ -125,8 +140,7 @@ function extractTestSelection(
     // Test of impacted file (medium confidence)
     if (confidence === 'low') {
       for (const node of dependencyChain) {
-        if (testFile.includes(node.file.replace(/\.(ts|tsx|js|jsx)$/, '')) ||
-            node.file.includes(testFile.replace(/\.(test|spec)\.(ts|tsx|js|jsx)$/, ''))) {
+        if (isDirectTestOf(testFile, node.file)) {
           confidence = 'medium';
           reasons.push(`Tests impacted file \`${node.file}\` (depth ${node.depth})`);
           break;
@@ -189,13 +203,34 @@ function parseCodeowners(codeowners: string): Map<string, string[]> {
   return map;
 }
 
+function codeownersPatternToRegex(pattern: string): RegExp {
+  const anchored = pattern.startsWith('/');
+  let normalized = anchored ? pattern.slice(1) : pattern;
+  const dirOnly = normalized.endsWith('/');
+  if (dirOnly) normalized = normalized + '**';
+
+  // Escape regex metacharacters except glob tokens `*` and `?`.
+  const escaped = normalized
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '::GLOBSTAR::')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/::GLOBSTAR::/g, '.*');
+
+  // Patterns without a slash (unless anchored) match basenames anywhere in the tree.
+  const prefix = anchored || normalized.includes('/') ? '^' : '(^|.*/)';
+  return new RegExp(`${prefix}${escaped}$`);
+}
+
 function matchCodeowners(filePath: string, codeownersMap: Map<string, string[]>): string[] {
-  // Simple glob matching - in production use minimatch
+  // GitHub CODEOWNERS uses last-match-wins semantics.
+  let matched: string[] = [];
   for (const [pattern, owners] of codeownersMap.entries()) {
-    const regex = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
-    if (regex.test(filePath)) return owners;
+    if (codeownersPatternToRegex(pattern).test(filePath)) {
+      matched = owners;
+    }
   }
-  return [];
+  return matched;
 }
 
 function extractReviewerSuggestions(
@@ -203,7 +238,6 @@ function extractReviewerSuggestions(
   codeowners?: string
 ): ReviewerSuggestion[] {
   const suggestions: ReviewerSuggestion[] = [];
-  const seen = new Set<string>();
 
   if (codeowners) {
     const codeownersMap = parseCodeowners(codeowners);
@@ -211,37 +245,48 @@ function extractReviewerSuggestions(
       const owners = matchCodeowners(file, codeownersMap);
       if (owners.length > 0) {
         suggestions.push({ file, reviewers: owners, source: 'codeowners' });
-        for (const o of owners) seen.add(o);
       }
     }
   }
 
-  // Fallback: git blame would be implemented here
-  // For now, we skip the git-blame fallback since it requires a git repo
-  
   return suggestions;
 }
 
 export function calculateBlastRadius(input: BlastRadiusInput): BlastRadiusResult {
   const { changedFiles, changedSymbols, edges, testFiles, codeowners } = input;
-  const visited = new Map<string, { depth: number; proofPath: ProofPathStep[] }>();
+  // visited maps a file to the shallowest depth at which it was enqueued. A
+  // file is marked visited on ENQUEUE (not dequeue) so diamond paths and
+  // equal-depth revisits are expanded exactly once — this fixes the
+  // duplicate-visit / O(V·E) bug.
+  const visited = new Map<string, number>();
   const dependencyChain: BlastRadiusResult['dependencyChain'] = [];
   let entryPointsAffected = false;
   const serviceMap = new Map<string, Set<string>>();
 
-  const queue: BFSNode[] = changedFiles.map(f => ({
-    file: f,
-    depth: 0,
-    symbols: changedSymbols.filter(s => s.filePath === f).map(s => s.symbolName),
-    proofPath: [],
-  }));
+  // Precompute the reverse adjacency map once (O(E)) instead of rebuilding it
+  // for every dequeued node (which was O(V·E)).
+  const importerMap = buildImporterMap(edges);
+
+  const queue: BFSNode[] = [];
+  const enqueue = (file: string, depth: number, symbols: string[], proofPath: ProofPathStep[]): void => {
+    const seen = visited.get(file);
+    if (seen !== undefined && seen <= depth) return; // already reached at an equal or shallower depth
+    visited.set(file, depth);
+    queue.push({ file, depth, symbols, proofPath });
+  };
+
+  // Seed the BFS from the changed files (depth 0).
+  for (const f of changedFiles) {
+    const symbols = changedSymbols.filter(s => s.filePath === f).map(s => s.symbolName);
+    enqueue(f, 0, symbols, []);
+  }
 
   while (queue.length > 0) {
     const current = queue.shift()!;
-    const visitedInfo = visited.get(current.file);
-    
-    if (visitedInfo && visitedInfo.depth < current.depth) continue;
-    visited.set(current.file, { depth: current.depth, proofPath: current.proofPath });
+
+    // Defensive: skip if a strictly shorter path to this file was enqueued.
+    const bestDepth = visited.get(current.file);
+    if (bestDepth === undefined || bestDepth < current.depth) continue;
 
     if (isEntryPoint(current.file)) {
       entryPointsAffected = true;
@@ -261,32 +306,26 @@ export function calculateBlastRadius(input: BlastRadiusInput): BlastRadiusResult
 
     if (current.depth >= MAX_DEPTH) continue;
 
-    const importerMap = buildImporterMap(edges);
     const importers = importerMap.get(current.file);
     if (!importers) continue;
 
+    const nextDepth = current.depth + 1;
     for (const [sourceFile, symbolInfos] of importers.entries()) {
-      if (!visited.has(sourceFile) || visited.get(sourceFile)!.depth > current.depth + 1) {
-        for (const symbolInfo of symbolInfos) {
-          const newProofPath = [...current.proofPath];
-          if (symbolInfo.targetSymbol || symbolInfo.sourceSymbol) {
-            newProofPath.push({
-              file: sourceFile,
-              depth: current.depth + 1,
-              symbol: symbolInfo.targetSymbol || symbolInfo.sourceSymbol || '*',
-              viaSymbol: current.symbols[0] || '*',
-              edgeType: symbolInfo.edgeType as 'imports' | 're-exports',
-            });
-          }
-          
-          queue.push({
+      const newProofPath = [...current.proofPath];
+      for (const symbolInfo of symbolInfos) {
+        if (symbolInfo.targetSymbol || symbolInfo.sourceSymbol) {
+          newProofPath.push({
             file: sourceFile,
-            depth: current.depth + 1,
-            symbols: current.symbols,
-            proofPath: newProofPath,
+            depth: nextDepth,
+            symbol: symbolInfo.targetSymbol || symbolInfo.sourceSymbol || '*',
+            viaSymbol: current.symbols[0] || '*',
+            edgeType: symbolInfo.edgeType as 'imports' | 're-exports',
           });
         }
       }
+      // Enqueue the importer once (grouped by sourceFile → dedupes parallel
+      // symbol edges onto a single queue item).
+      enqueue(sourceFile, nextDepth, current.symbols, newProofPath);
     }
   }
 

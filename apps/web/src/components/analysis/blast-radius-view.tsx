@@ -1,6 +1,6 @@
 'use client';
 
-import { Network, Server, Link, GitBranch } from 'lucide-react';
+import { Network, Server, Link, GitBranch, CheckCircle2, UserRound } from 'lucide-react';
 import type { BlastRadiusResult, ProofPathStep } from '@acie/engine/graph';
 
 interface BlastRadiusViewProps {
@@ -118,6 +118,59 @@ export default function BlastRadiusView({ blastRadius }: BlastRadiusViewProps) {
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* Test Selection */}
+      <div className="glass p-6 rounded-2xl">
+        <h4 className="font-bold text-xs uppercase tracking-wider text-slate-500 mb-4 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          Likely Affected Tests ({blastRadius.testSelection?.length ?? 0})
+        </h4>
+        {(!blastRadius.testSelection || blastRadius.testSelection.length === 0) ? (
+          <p className="text-xs text-slate-500 italic">No test files matched heuristically.</p>
+        ) : (
+          <ul className="space-y-2 text-xs text-slate-400">
+            {blastRadius.testSelection.slice(0, 10).map((t, idx) => (
+              <li key={idx} className="flex items-center gap-2 p-2 rounded bg-white/5">
+                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${t.confidence === 'high' ? 'text-rose-400 bg-rose-500/10' : t.confidence === 'medium' ? 'text-amber-400 bg-amber-500/10' : 'text-emerald-400 bg-emerald-500/10'}`}>
+                  {t.confidence}
+                </span>
+                <span className="font-mono truncate">{t.testFile}</span>
+                <span className="ml-auto text-[9px] text-slate-600">{t.reason}</span>
+              </li>
+            ))}
+            {blastRadius.testSelection.length > 10 && (
+              <p className="text-[10px] text-slate-500 italic mt-2">
+                ... and {blastRadius.testSelection.length - 10} more tests.
+              </p>
+            )}
+          </ul>
+        )}
+      </div>
+
+      {/* Suggested Reviewers */}
+      <div className="glass p-6 rounded-2xl">
+        <h4 className="font-bold text-xs uppercase tracking-wider text-slate-500 mb-4 flex items-center gap-2">
+          <UserRound className="w-4 h-4 text-indigo-400" />
+          Suggested Reviewers ({blastRadius.reviewerSuggestions?.length ?? 0})
+        </h4>
+        {(!blastRadius.reviewerSuggestions || blastRadius.reviewerSuggestions.length === 0) ? (
+          <p className="text-xs text-slate-500 italic">No CODEOWNERS or reviewers matched.</p>
+        ) : (
+          <ul className="space-y-2 text-xs text-slate-400">
+            {blastRadius.reviewerSuggestions.map((r, idx) => (
+              <li key={idx} className="flex items-center gap-2 p-2 rounded bg-white/5">
+                <span className="font-mono truncate">{r.file}</span>
+                <span className="ml-auto flex items-center gap-1 text-[9px] text-indigo-400">
+                  {r.reviewers.map((reviewer, ridx) => (
+                    <span key={ridx}>@{reviewer}{ridx < r.reviewers.length - 1 ? ', ' : ''}</span>
+                  ))}
+                  <span className="ml-1 text-slate-600">({r.source})</span>
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </div>

@@ -13,6 +13,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* turbo.json ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/config/typescript-config/package.json ./packages/config/typescript-config/
 COPY packages/config/eslint-config/package.json ./packages/config/eslint-config/
+COPY packages/engine/package.json ./packages/engine/
 COPY apps/cli/package.json ./apps/cli/
 COPY apps/web/package.json ./apps/web/
 
@@ -22,8 +23,9 @@ RUN pnpm install --frozen-lockfile
 # Copy full source
 COPY . .
 
-# Build shared types, then the web app
+# Build shared types, engine (web depends on @acie/engine), then the web app
 RUN pnpm --filter @acie/shared build
+RUN pnpm --filter @acie/engine build
 RUN pnpm --filter @acie/web build
 
 EXPOSE 3000

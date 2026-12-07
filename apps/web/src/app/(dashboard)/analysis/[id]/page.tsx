@@ -80,7 +80,7 @@ export default function AnalysisDetailPage({ params }: { params: { id: string } 
           <div className="glass p-6 rounded-2xl">
             <h3 className="font-bold text-sm mb-4 flex items-center gap-2">
               <CheckSquare className="w-4 h-4 text-emerald-400" />
-              AI Impact Recommendations
+              Impact Recommendations
             </h3>
             <ul className="space-y-3">
               {(activeAnalysis.recommendations || []).map((rec: string, idx: number) => (

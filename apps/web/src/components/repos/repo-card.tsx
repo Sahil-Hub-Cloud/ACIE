@@ -7,7 +7,7 @@ import { useState } from 'react';
 interface RepoCardProps {
   repo: {
     id: number;
-    github_id: number;
+    github_id: number | null;
     name: string;
     owner: string;
     url: string;
@@ -15,6 +15,9 @@ interface RepoCardProps {
     is_monorepo: boolean;
     monorepo_tool: string | null;
     last_indexed_at: string | null;
+    plan_tier?: 'free' | 'pro' | 'enterprise';
+    gate_enabled?: boolean;
+    gate_threshold?: number;
   };
   onIndex: (id: number) => Promise<void>;
   onRemove: (id: number) => Promise<void>;
@@ -81,7 +84,7 @@ export default function RepoCard({ repo, onIndex, onRemove }: RepoCardProps) {
           <div className="flex justify-between items-center text-slate-400">
             <span>Monorepo Tool</span>
             <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 font-bold text-[10px] text-indigo-300 uppercase">
-              {repo.monorepo_tool || 'Lerna'}
+              {repo.monorepo_tool || 'Turbo'}
             </span>
           </div>
         )}
@@ -89,6 +92,21 @@ export default function RepoCard({ repo, onIndex, onRemove }: RepoCardProps) {
         <div className="flex justify-between items-center text-slate-400">
           <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5 text-slate-500" /> Index Status</span>
           <span className="font-mono text-slate-300">{formattedDate}</span>
+        </div>
+
+        <div className="flex justify-between items-center text-slate-400">
+          <span>Merge Gate</span>
+          <span
+            className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${
+              repo.gate_enabled && repo.plan_tier && repo.plan_tier !== 'free'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                : 'bg-white/5 border-white/10 text-slate-400'
+            }`}
+          >
+            {repo.gate_enabled && repo.plan_tier && repo.plan_tier !== 'free'
+              ? `Gate ≥ ${repo.gate_threshold ?? 75}`
+              : `Advisory (${repo.plan_tier ?? 'free'})`}
+          </span>
         </div>
       </div>
 

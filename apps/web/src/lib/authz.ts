@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { NextResponse } from 'next/server';
 import { readCookie, SESSION_COOKIE } from './session';
@@ -25,7 +26,7 @@ export function getSessionUser(req: Request): SessionUser | null {
     const secret = process.env.JWT_SECRET;
     if (!secret) return null;
 
-    const decoded = jwt.verify(token, secret) as {
+    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as {
       userId?: number;
       username?: string;
       role?: string;
@@ -44,6 +45,22 @@ export function getSessionUser(req: Request): SessionUser | null {
 
 export function unauthorized(): NextResponse {
   return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
+}
+
+/**
+ * CI ingestion bearer token (`ACIE_API_TOKEN`). This is a server-side shared
+ * secret for the indexing workflow, not a user session: it may write a graph
+ * for any repo. Compared in constant time and disabled entirely when unset.
+ */
+export function isCiTokenAuthorized(req: Request): boolean {
+  const expected = process.env.ACIE_API_TOKEN;
+  if (!expected) return false;
+  const header = req.headers.get('Authorization');
+  if (!header?.startsWith('Bearer ')) return false;
+  const provided = Buffer.from(header.substring(7), 'utf8');
+  const wanted = Buffer.from(expected, 'utf8');
+  if (provided.length !== wanted.length) return false;
+  return crypto.timingSafeEqual(provided, wanted);
 }
 
 /**

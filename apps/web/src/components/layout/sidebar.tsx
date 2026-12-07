@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { FolderGit2, History, Network, Settings, LogOut } from 'lucide-react';
+import { FolderGit2, History, Network, Settings, LogOut, Target, CreditCard } from 'lucide-react';
 import { ApiClient } from '../../lib/api';
 
 export default function Sidebar({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
@@ -11,7 +11,9 @@ export default function Sidebar({ isOpen, onClose }: { isOpen: boolean; onClose:
   const navItems = [
     { name: 'Repositories', href: '/repos', icon: FolderGit2 },
     { name: 'Audit Logs', href: '/analysis', icon: History },
+    { name: 'Calibration', href: '/calibration', icon: Target },
     { name: 'Dependency Graph', href: '/graph', icon: Network },
+    { name: 'Pricing & Plans', href: '/pricing', icon: CreditCard },
     { name: 'Settings', href: '/settings', icon: Settings },
   ];
 
@@ -38,7 +40,7 @@ export default function Sidebar({ isOpen, onClose }: { isOpen: boolean; onClose:
         <nav className="flex-1 px-4 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = pathname === item.href;
+            const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
               <Link
                 key={item.name}

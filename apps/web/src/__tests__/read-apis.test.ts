@@ -252,7 +252,7 @@ describe('graph and index endpoints', () => {
     expect(body.nodes).toEqual([]);
     expect(body.edges).toEqual([]);
     expect(body.services).toEqual([]);
-    expect(body.source).toBe('cli');
+    expect(body.source).toBe('none');
   });
 
   it('answers 501 for server-side indexing instead of faking success', async () => {

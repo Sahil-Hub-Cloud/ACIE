@@ -89,6 +89,21 @@ export class ApiClient {
     return this.request(`/api/repos/${id}/graph`);
   }
 
+  static async updateRepoGate(
+    id: number,
+    data: {
+      plan_tier?: 'free' | 'hobby' | 'team' | 'pro' | 'enterprise';
+      gate_enabled?: boolean;
+      gate_threshold?: number;
+      gate_path_rules?: Array<{ pattern: string; threshold: number }>;
+    }
+  ) {
+    return this.request(`/api/repos/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
   // ── Analysis API ─────────────────────────────────────────────────────────
   static async getAnalyses() {
     return this.request('/api/analysis');
@@ -96,5 +111,26 @@ export class ApiClient {
 
   static async getAnalysis(id: number) {
     return this.request(`/api/analysis/${id}`);
+  }
+
+  // ── Calibration API ──────────────────────────────────────────────────────
+  static async getCalibration(threshold = 70, repo?: string) {
+    const params = new URLSearchParams({ threshold: String(threshold) });
+    if (repo) params.set('repo', repo);
+    return this.request(`/api/calibration?${params.toString()}`);
+  }
+
+  static async recordOutcome(data: {
+    analysis_id?: number;
+    repo_full_name?: string;
+    pr_number?: number;
+    kind: 'clean' | 'ci_failed' | 'rollback' | 'incident' | 'hotfix';
+    risk_score?: number;
+    notes?: string;
+  }) {
+    return this.request('/api/calibration', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 }

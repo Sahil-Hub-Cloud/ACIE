@@ -193,4 +193,93 @@ describe('calculateBlastRadius', () => {
     expect(result.riskScore).toBeGreaterThanOrEqual(0);
     expect(result.riskScore).toBeLessThanOrEqual(100);
   });
+
+  it('does not expand a file reached at equal depth through two paths (diamond)', () => {
+    const input: BlastRadiusInput = {
+      changedFiles: ['src/utils/date.ts'],
+      changedSymbols: [{ filePath: 'src/utils/date.ts', symbolName: 'fn', changeType: 'modified' }],
+      edges: [
+        { sourceFile: 'src/services/report.ts', targetFile: 'src/utils/date.ts' },
+        { sourceFile: 'src/services/order.ts', targetFile: 'src/utils/date.ts' },
+        { sourceFile: 'src/pages/report.page.ts', targetFile: 'src/services/report.ts' },
+        { sourceFile: 'src/pages/report.page.ts', targetFile: 'src/services/order.ts' },
+      ],
+    };
+
+    const result = calculateBlastRadius(input);
+
+    // report.page.ts imports both report.ts and order.ts; it must be expanded once,
+    // at its shallowest depth (2), not duplicated.
+    const pages = result.dependencyChain.filter(n => n.file === 'src/pages/report.page.ts');
+    expect(pages).toHaveLength(1);
+    expect(pages[0].depth).toBe(2);
+    expect(result.totalImpactedFiles).toBe(3);
+    expect(result.dependencyChain).toHaveLength(3);
+  });
+
+  it('populates proof paths when edges carry source/target symbols', () => {
+    const input: BlastRadiusInput = {
+      changedFiles: ['src/utils/date.ts'],
+      changedSymbols: [{ filePath: 'src/utils/date.ts', symbolName: 'formatDate', changeType: 'modified' }],
+      edges: [
+        {
+          sourceFile: 'src/services/report.ts',
+          targetFile: 'src/utils/date.ts',
+          sourceSymbol: 'formatDate',
+          targetSymbol: 'formatDate',
+          edgeType: 'imports',
+        },
+        {
+          sourceFile: 'src/pages/report.page.ts',
+          targetFile: 'src/services/report.ts',
+          sourceSymbol: 'report',
+          targetSymbol: 'default',
+          edgeType: 'imports',
+        },
+      ],
+    };
+
+    const result = calculateBlastRadius(input);
+
+    expect(result.totalImpactedFiles).toBe(2);
+    const report = result.dependencyChain.find(n => n.file === 'src/services/report.ts');
+    expect(report).toBeDefined();
+    expect(report!.proofPath.length).toBeGreaterThan(0);
+    expect(report!.proofPath[0].symbol).toBe('formatDate');
+
+    const page = result.dependencyChain.find(n => n.file === 'src/pages/report.page.ts');
+    expect(page).toBeDefined();
+    expect(page!.depth).toBe(2);
+    expect(page!.proofPath.length).toBeGreaterThan(1);
+  });
+
+  it('selects matching tests without substring false positives', () => {
+    const result = calculateBlastRadius({
+      changedFiles: ['src/a.ts'],
+      changedSymbols: [{ filePath: 'src/a.ts', symbolName: 'fn', changeType: 'modified' }],
+      edges: [],
+      testFiles: ['src/a.test.ts', 'src/ab.test.ts'],
+    });
+
+    expect(result.testSelection.map(t => t.testFile)).toContain('src/a.test.ts');
+    const ab = result.testSelection.find(t => t.testFile === 'src/ab.test.ts');
+    expect(ab?.confidence).not.toBe('high');
+  });
+
+  it('applies CODEOWNERS last-match-wins with directory and glob patterns', () => {
+    const result = calculateBlastRadius({
+      changedFiles: ['apps/web/src/auth.ts'],
+      changedSymbols: [{ filePath: 'apps/web/src/auth.ts', symbolName: 'login', changeType: 'modified' }],
+      edges: [],
+      codeowners: [
+        '* @default-owner',
+        '/apps/web/ @web-team',
+        '*.ts @ts-maintainers',
+      ].join('\n'),
+    });
+
+    expect(result.reviewerSuggestions).toEqual([
+      { file: 'apps/web/src/auth.ts', reviewers: ['ts-maintainers'], source: 'codeowners' },
+    ]);
+  });
 });

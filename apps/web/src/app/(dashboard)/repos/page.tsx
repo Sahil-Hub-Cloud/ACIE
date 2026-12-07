@@ -3,10 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useRepos } from '../../../hooks/use-repos';
 import RepoCard from '../../../components/repos/repo-card';
-import { Search, Loader2, AlertCircle } from 'lucide-react';
+import { Search, Loader2, AlertCircle, Cpu, X } from 'lucide-react';
 
 export default function ReposPage() {
-  const { repos, loading, error, fetchRepos, indexRepo, removeRepo } = useRepos();
+  const { repos, loading, error, indexingNote, fetchRepos, indexRepo, removeRepo, clearIndexingNote } = useRepos();
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -39,6 +39,23 @@ export default function ReposPage() {
           className="w-full bg-white/5 border border-white/10 text-white rounded-xl pl-11 pr-4 py-3.5 text-xs focus:outline-none"
         />
       </div>
+
+      {indexingNote && (
+        <div className="glass p-4 rounded-2xl border border-indigo-500/20 text-indigo-300 text-xs font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Cpu className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span>{indexingNote}</span>
+          </div>
+          <button
+            type="button"
+            onClick={clearIndexingNote}
+            aria-label="Dismiss notice"
+            className="text-slate-400 hover:text-white p-1 rounded-lg transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="py-20 flex flex-col items-center justify-center gap-4 text-center">

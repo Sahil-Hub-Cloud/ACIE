@@ -1,6 +1,6 @@
-# ACIE — AI Change Impact Engine
+# ACIE — Structural Blast Radius Engine for TypeScript Monorepos
 
-> **Google Maps for your codebase.** ACIE automatically analyzes every Pull Request and posts a blast-radius report telling developers exactly which files, services, and tests are affected **before** they merge.
+> **Know what your PR touches before you merge.** ACIE builds deterministic AST dependency graphs for TypeScript & JavaScript monorepos, scores structural blast radius (0–100), calibrates thresholds against your real merge outcomes, and enforces CI merge gates.
 
 ## Quick Start (60 seconds)
 
@@ -35,11 +35,11 @@ graph TB
     PR[Pull Request] --> Webhook[Webhook Event]
   end
   
-  Webhook -->|HMAC Verify| Analyze[/api/webhooks/analyze]
+  Webhook -->|HMAC Verify| Analyze["/api/webhooks/analyze"]
   
   Analyze --> Diff[Diff Analysis]
   Diff -->|Extract Changed Exports| Importers[Find Importers]
-  Importers -->|GitHub Code Search| Graph[Dependency Graph]
+  Importers -->|Stored Graph or Code Search| Graph[Dependency Graph]
   Graph --> BFS[BFS Blast Radius]
   BFS --> Scorer[Risk Scorer 0-100]
   
@@ -54,7 +54,7 @@ graph TB
   Analyze --> DB[(Turso/libSQL)]
   DB --> Dashboard[Next.js Dashboard]
   
-  CLI[CLI: acie index/analyze/serve] --> LocalDB[(SQLite)]
+  CLI["CLI: acie index / analyze / calibrate / serve"] --> LocalDB[(SQLite)]
   LocalDB -.->|Same Engine| Graph
 ```
 
@@ -82,7 +82,9 @@ acie/
 | **Risk Score** | 0-100 heuristic (entry points + services + depth + files + symbols) |
 | **Test Selection** | Heuristic "likely affected tests" with confidence (high/medium/low) |
 | **Reviewer Suggestions** | From CODEOWNERS (falls back to git-blame) |
-| **GitHub Check Run** | Neutral/failure alongside PR comment with full markdown output |
+| **GitHub Check Run** | Advisory on Free tier; blocking Gate Mode (`failure`) on Pro/Enterprise when threshold or path rules breach |
+| **Gate Mode** | Per-repo risk threshold + path overrides (e.g. `src/auth/** >= 60`) and CLI `--fail-on <threshold>` |
+| **Outcome Calibration** | Log PR outcomes (`/calibration`) or benchmark git history (`acie calibrate`) for live precision & recall |
 | **Performance Budget** | 60s webhook budget with per-PR duration tracking |
 | **Tenant Isolation** | Every read/write scoped to installations the user claimed |
 
@@ -95,7 +97,7 @@ acie/
 | HIGH | 51-75 | Broad downstream fan-out |
 | CRITICAL | 76-100 | Entry points in blast radius |
 
-> **Scores are an uncalibrated structural heuristic** — potential impact, not failure probability. Never gate merges on ≥75 today.
+> **Calibrate before gating:** Risk scores start as a structural heuristic. Use `/calibration` or `acie calibrate` on your repo history to measure precision/recall before enabling blocking Gate Mode.
 
 ## Tech Stack
 
@@ -136,8 +138,11 @@ acie init
 # Index the dependency graph (run after each significant change)
 acie index [path]
 
-# Analyze a PR or local changes
-acie analyze -b main -h HEAD --repo-url https://github.com/owner/repo
+# Analyze a PR or local changes (with optional CI gate threshold)
+acie analyze -b main -h HEAD --pr-url https://github.com/owner/repo/pull/1 --fail-on 75
+
+# Calibrate thresholds against real git commit history
+acie calibrate --limit 50 --threshold 70
 
 # Start local API server to query graph
 acie serve -p 3002
@@ -147,10 +152,12 @@ acie serve -p 3002
 
 | Route | Description |
 |-------|-------------|
+| `/pricing` | Free ($0), Pro ($49/mo/repo Gate Mode), Enterprise ($499/mo/org) plans |
 | `/repos` | List repos from GitHub App installations (auto-registered) |
-| `/repos/:id` | Repo detail with KPI tiles + dependency graph (CLI-sourced) |
+| `/repos/:id` | Repo detail with Merge Gate configuration, path rules & dependency graph |
 | `/analysis` | Audit log of all PR analyses (tenant-scoped) |
 | `/analysis/:id` | Full blast-radius detail with proof paths + test selection + reviewers |
+| `/calibration` | Precision, recall, confusion matrix & PR outcome logger |
 | `/graph` | Global dependency graph explorer |
 | `/settings` | Auth/session/OAuth/webhook/DB status |
 

@@ -163,7 +163,14 @@ export function parseFileAST(
     const result: Array<{ sourceSymbol: string; targetSymbol: string }> = [];
     if (!clauseNode) return result;
 
-    if (clauseNode.type === 'named_imports' || clauseNode.type === 'export_clause') {
+    if (clauseNode.type === 'import_clause') {
+      // import_clause wraps identifier / namespace_import / named_imports /
+      // (identifier, named_imports) combos — recurse into each child clause.
+      for (const child of clauseNode.children) {
+        if (child.type === ',') continue;
+        result.push(...extractImportSymbols(child));
+      }
+    } else if (clauseNode.type === 'named_imports' || clauseNode.type === 'export_clause') {
       // import { foo, bar as baz } / export { foo, bar as baz }
       for (const child of clauseNode.children) {
         if (child.type === 'import_specifier' || child.type === 'export_specifier') {
@@ -258,7 +265,13 @@ export function parseFileAST(
         }
         case 'import_statement': {
           const sourceNode = node.childForFieldName('source');
-          const importClause = node.childForFieldName('declaration'); // import_clause
+          // tree-sitter-typescript exposes import_clause via the 'declaration'
+          // field; fall back to a child-type scan for grammars that name it
+          // differently so we never silently drop import symbols.
+          let importClause = node.childForFieldName('declaration');
+          if (!importClause || importClause.type !== 'import_clause') {
+            importClause = node.children.find(child => child.type === 'import_clause') ?? null;
+          }
           const importSymbols = extractImportSymbols(importClause);
           addImportEdge(sourceNode, importSymbols);
           break;
@@ -326,6 +339,10 @@ export async function buildGraph(rootPath: string, dbPath: string): Promise<void
   const BATCH_SIZE = 50;
   let nodeBatch: Parameters<typeof NodeQueries.insertBatch>[1] = [];
   let edgeBatch: Parameters<typeof EdgeQueries.insertBatch>[1] = [];
+  // SQLite treats NULL as distinct in UNIQUE indexes, so INSERT OR IGNORE
+  // would not collapse symbol-less (source_symbol/target_symbol NULL) duplicate
+  // edges within a single build. Dedupe in memory so they never get inserted.
+  const seenEdges = new Set<string>();
 
   // Clear existing graph for this build
   db.exec('DELETE FROM nodes; DELETE FROM edges;');
@@ -353,9 +370,13 @@ export async function buildGraph(rootPath: string, dbPath: string): Promise<void
         });
       }
 
-      // Accumulate edges
+      // Accumulate edges (deduped: NULL symbols are distinct in SQLite's
+      // UNIQUE index, so collapse duplicates here instead of at startup).
       for (const imp of result.imports) {
         const targetRelative = path.relative(rootPath, imp.targetFile).replace(/\\/g, '/');
+        const edgeKey = `${relativePath}|${targetRelative}|${imp.sourceSymbol ?? ''}|${imp.targetSymbol ?? ''}|${imp.edgeType}`;
+        if (seenEdges.has(edgeKey)) continue;
+        seenEdges.add(edgeKey);
         edgeBatch.push({
           sourceFile: relativePath,
           targetFile: targetRelative,

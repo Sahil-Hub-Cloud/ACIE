@@ -1,0 +1,66 @@
+name: ACIE Index
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    env:
+      ACIE_API_URL: ${{ secrets.ACIE_API_URL }}
+      ACIE_API_TOKEN: ${{ secrets.ACIE_API_TOKEN }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: 10.30.2
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Cache pnpm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build CLI
+        run: pnpm --filter @acie/cli build
+
+      # Local graph only: nothing to post back to a backend yet.
+      - name: Index repository
+        if: env.ACIE_API_URL == ''
+        run: node apps/cli/dist/index.js index . --db-path ./data/acie.db --stats
+
+      # Index and publish the graph so the webhook can query it for PRs at this
+      # commit instead of falling back to GitHub code search.
+      - name: Index and post graph to ACIE backend
+        if: env.ACIE_API_URL != ''
+        env:
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node apps/cli/dist/index.js index . \
+            --db-path ./data/acie.db \
+            --stats \
+            --api-url "$ACIE_API_URL" \
+            --api-token "$ACIE_API_TOKEN" \
+            --repo "$GITHUB_REPOSITORY"

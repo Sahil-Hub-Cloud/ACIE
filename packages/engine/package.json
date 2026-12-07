@@ -18,6 +18,12 @@
       "default": "./dist/graph/index.js"
     }
   },
+  "typesVersions": {
+    "*": {
+      "graph": ["dist/graph/index.d.ts"],
+      "scoring": ["dist/scoring/index.d.ts"]
+    }
+  },
   "scripts": {
     "build": "tsc && tsc -p tsconfig.build.json",
     "lint": "eslint src --ext .ts",

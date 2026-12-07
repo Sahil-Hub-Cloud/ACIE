@@ -4,8 +4,27 @@ import { get } from '../../../../lib/db';
 import { readCookie, SESSION_COOKIE } from '../../../../lib/session';
 import type { User } from '../../../../lib/types';
 
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) console.warn('[ACIE] JWT_SECRET not set.');
+interface DbUserRow {
+  id: number;
+  github_id: number;
+  username: string;
+  email: string | null;
+  avatar_url: string | null;
+  role: User['role'];
+  created_at: string;
+}
+
+function toPublicUser(row: DbUserRow): User {
+  return {
+    id: Number(row.id),
+    githubId: Number(row.github_id),
+    username: row.username,
+    email: row.email ?? null,
+    avatarUrl: row.avatar_url ?? null,
+    role: row.role ?? 'developer',
+    createdAt: row.created_at ?? '',
+  };
+}
 
 export async function GET(req: Request) {
   try {
@@ -21,12 +40,16 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
 
-    if (!JWT_SECRET) return NextResponse.json({ message: 'Server configuration error' }, { status: 500 });
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) return NextResponse.json({ message: 'Server configuration error' }, { status: 500 });
+    const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as any;
 
-    const user = await get<User>('SELECT * FROM users WHERE id = ?', [decoded.userId]);
+    const row = await get<DbUserRow>(
+      'SELECT id, github_id, username, email, avatar_url, role, created_at FROM users WHERE id = ?',
+      [decoded.userId]
+    );
 
-    if (!user) {
+    if (!row) {
         // If DB is missing/mocked, just return the decoded info
         return NextResponse.json({
             id: decoded.userId,
@@ -36,7 +59,7 @@ export async function GET(req: Request) {
         });
     }
 
-    return NextResponse.json(user);
+    return NextResponse.json(toPublicUser(row));
   } catch (error) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }

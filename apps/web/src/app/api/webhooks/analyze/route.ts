@@ -9,6 +9,9 @@ import {
   type BlastRadiusResult,
 } from '../../../../lib/blast-radius';
 import { resolveRepoToken, githubFetch, isGitHubAppConfigured } from '../../../../lib/github-app';
+import { evaluateGate, type GateEvaluationResult, type PlanTier } from '@acie/engine/scoring';
+import { normalizeGatePathRules } from '../../../../lib/repo-shape';
+import { normalizePlanTier } from '../../../../lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 // Analysis fans out to several GitHub API calls; give it room to finish.
@@ -120,11 +123,14 @@ async function findImporters(
   token: string | null
 ): Promise<GraphEdge[]> {
   const edges: GraphEdge[] = [];
+  // Dedupe per edge (sourceFile -> targetFile), not per sourceFile: one file
+  // may import two changed modules and must keep an edge to each.
   const seen = new Set<string>();
   const bases = moduleBases(filenames);
   const targets = Array.from(bases.keys()).slice(0, MAX_SEARCHES);
 
   for (const base of targets) {
+    const targetFile = bases.get(base)!;
     try {
       const query = `repo:${repoFullName} "${base}" in:file`;
       const results = await githubFetch<{ items?: Array<{ path: string }> }>(
@@ -135,9 +141,12 @@ async function findImporters(
 
       for (const item of results.items ?? []) {
         if (filenames.includes(item.path)) continue;
-        if (seen.has(item.path)) continue;
-        seen.add(item.path);
-        edges.push({ sourceFile: item.path, targetFile: bases.get(base)! });
+        const edgeKey = `${item.path}->${targetFile}`;
+        if (seen.has(edgeKey)) continue;
+        seen.add(edgeKey);
+        // Carry the changed module as the target symbol so the engine can emit
+        // a proof path step instead of an empty graph.
+        edges.push({ sourceFile: item.path, targetFile, sourceSymbol: null, targetSymbol: base });
       }
     } catch (error) {
       console.warn(`[ACIE] Code search failed for "${base}":`, (error as Error).message);
@@ -145,6 +154,84 @@ async function findImporters(
   }
 
   return edges;
+}
+
+/**
+ * Fetch the CI-indexed graph for this repo at (or nearest to) the given SHA.
+ * Returns null when no graph has been indexed yet — the caller falls back to
+ * code search, which is labeled as a degraded degradation path.
+ */
+const EDGE_TYPES = new Set(['imports', 're-exports', 'calls', 'extends', 'implements']);
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * The CI indexer stores rows in SQLite shape (`source_file`, `target_file`,
+ * `edge_type`), which is also what the dashboard graph renders. The engine
+ * consumes camelCase GraphEdge objects, so map between the two on read.
+ */
+function normalizeStoredEdges(raw: unknown): GraphEdge[] {
+  if (!Array.isArray(raw)) return [];
+  const edges: GraphEdge[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const sourceFile = asString(rec.sourceFile) ?? asString(rec.source_file);
+    const targetFile = asString(rec.targetFile) ?? asString(rec.target_file);
+    if (!sourceFile || !targetFile) continue;
+    const rawEdgeType =
+      asString(rec.edgeType) ?? asString(rec.edge_type) ?? 'imports';
+    const edgeType = EDGE_TYPES.has(rawEdgeType)
+      ? (rawEdgeType as GraphEdge['edgeType'])
+      : 'imports';
+    edges.push({
+      sourceFile,
+      targetFile,
+      sourceSymbol: asString(rec.sourceSymbol) ?? asString(rec.source_symbol),
+      targetSymbol: asString(rec.targetSymbol) ?? asString(rec.target_symbol),
+      edgeType,
+    });
+  }
+  return edges;
+}
+
+async function getStoredGraph(
+  repoFullName: string,
+  headSha: string | null
+): Promise<GraphEdge[] | null> {
+  if (!getDb()) return null;
+  try {
+    let row: { edges: string } | undefined;
+    if (headSha) {
+      row = await get<{ edges: string }>(
+        `SELECT edges FROM repo_graphs
+         WHERE repo_full_name = ? AND sha = ?
+         ORDER BY indexed_at DESC LIMIT 1`,
+        [repoFullName, headSha]
+      );
+    }
+    if (!row?.edges) {
+      // Fall back to the latest CI-indexed graph for this repo (e.g. main) when
+      // the PR head SHA itself has not been uploaded yet.
+      row = await get<{ edges: string }>(
+        `SELECT edges FROM repo_graphs
+         WHERE repo_full_name = ?
+         ORDER BY indexed_at DESC LIMIT 1`,
+        [repoFullName]
+      );
+    }
+    if (!row?.edges) return null;
+    const parsed = JSON.parse(row.edges);
+    const edges = normalizeStoredEdges(parsed);
+    // An indexed graph with no resolvable edges is not better than the code
+    // search fallback; treat it as absent rather than reporting zero impact.
+    return edges.length > 0 ? edges : null;
+  } catch (error) {
+    console.warn('[ACIE] Stored graph lookup failed:', (error as Error).message);
+    return null;
+  }
 }
 
 // ── Idempotent PR comment ───────────────────────────────────────────────────
@@ -268,7 +355,7 @@ async function storeAnalysis(params: {
   changedSymbols: ChangedSymbol[];
   blastRadius: unknown;
   recommendations: string[];
-}): Promise<'stored' | 'stale'> {
+}): Promise<'stored' | 'stale' | 'failed'> {
   try {
     // Out-of-order guard: deliveries can arrive after a newer head was already
     // stored. ISO-8601 timestamps from GitHub compare correctly as strings.
@@ -336,7 +423,7 @@ async function storeAnalysis(params: {
     return 'stored';
   } catch (error) {
     console.error('[ACIE] Analysis not persisted:', (error as Error).message);
-    return 'stored';
+    return 'failed';
   }
 }
 
@@ -361,7 +448,7 @@ async function upsertRepoFromPayload(payload: any): Promise<void> {
         repo.owner?.login ?? fullName.split('/')[0] ?? null,
         repo.name ?? fullName.split('/')[1] ?? null,
         fullName,
-        repo.html_url ?? null,
+        repo.html_url ?? `https://github.com/${fullName}`,
         repo.default_branch ?? null,
       ]
     );
@@ -542,15 +629,21 @@ async function postCheckRun(
   headSha: string,
   prNumber: number,
   result: BlastRadiusResult,
+  gate: GateEvaluationResult,
   token: string
 ): Promise<void> {
-  const conclusion = result.riskLevel === 'critical' ? 'failure' : 
-                     result.riskLevel === 'high' ? 'failure' :
-                     result.riskLevel === 'medium' ? 'neutral' : 'success';
+  // Enforcement only triggers when Gate Mode is explicitly enabled on a Pro/Enterprise repo.
+  // Free/disabled repos always stay advisory (success/neutral).
+  const conclusion = gate.enforced
+    ? (gate.passed ? 'success' : 'failure')
+    : (result.riskLevel === 'low' ? 'success' : 'neutral');
 
   const output = {
-    title: 'ACIE Blast Radius Analysis',
+    title: gate.enforced
+      ? (gate.passed ? 'ACIE Gate Passed' : 'ACIE Gate Blocked')
+      : 'ACIE Blast Radius Analysis (Advisory)',
     summary: `Risk: **${result.riskLevel.toUpperCase()}** (${result.riskScore}/100)\n` +
+             `Gate: ${gate.reason}\n` +
              `Impacted: ${result.totalImpactedFiles} files, ${result.impactedServices.length} services\n` +
              `Entry points affected: ${result.entryPointsAffected ? 'Yes' : 'No'}`,
     text: [
@@ -611,8 +704,21 @@ async function processEvent(
     }
 
     if (event === 'installation' || event === 'installation_repositories') {
-      await storeInstallation(payload, event === 'installation' && payload.action === 'deleted');
-      return NextResponse.json({ ok: true, event, action: payload.action });
+      const removed = event === 'installation' && payload.action === 'deleted';
+      await storeInstallation(payload, removed);
+      // Register repositories so newly installed repos appear in the dashboard
+      // immediately instead of waiting for the first pull_request event.
+      let reposRegistered = 0;
+      if (!removed) {
+        const repos = event === 'installation_repositories'
+          ? (payload.repositories_added ?? [])
+          : (payload.repositories ?? []);
+        for (const repo of repos ?? []) {
+          await upsertRepoFromPayload({ ...payload, repository: repo, installation: payload.installation });
+          reposRegistered++;
+        }
+      }
+      return NextResponse.json({ ok: true, event, action: payload.action, reposRegistered });
     }
 
     if (event !== 'pull_request' || !payload.pull_request) {
@@ -714,20 +820,71 @@ async function processEvent(
       console.warn(`[ACIE] Performance budget exceeded after test/CODEOWNERS fetch for ${repoFullName}#${prNumber}`);
     }
 
-    const edges = await findImporters(repoFullName, filenames, token);
+    // Use the CI-indexed graph when available; fall back to code search
+    // (labeled degraded) only when no graph has been indexed for this SHA.
+    let edges: GraphEdge[] = [];
+    let graphSource: 'ci-index' | 'code-search' | 'none' = 'none';
+    const stored = await getStoredGraph(repoFullName, pr.head?.sha ?? null);
+    if (stored) {
+      edges = stored;
+      graphSource = 'ci-index';
+    } else {
+      edges = await findImporters(repoFullName, filenames, token);
+      graphSource = 'code-search';
+    }
 
     if (!checkBudget()) {
       console.warn(`[ACIE] Performance budget exceeded after importer search for ${repoFullName}#${prNumber}`);
     }
 
     const result = calculateBlastRadiusInMemory(filenames, changedSymbols, edges, testFiles, codeowners);
-    const comment = formatPRComment(prNumber, filenames, result);
 
-    // Post Check Run (async, don't wait)
-    if (!dryRun && pr.head?.sha) {
-      postCheckRun(repoFullName, pr.head.sha, prNumber, result, token).catch(e => 
-        console.warn('[ACIE] Check Run post failed:', (e as Error).message)
+    // Load per-repo gate configuration (defaults to advisory free tier if absent).
+    let planTier: PlanTier = 'free';
+    let gateEnabled = false;
+    let gateThreshold = 75;
+    let pathRules = [] as ReturnType<typeof normalizeGatePathRules>;
+    try {
+      const repoPolicy = await get<{
+        plan_tier?: string | null;
+        gate_enabled?: number | boolean | null;
+        gate_threshold?: number | null;
+        gate_path_rules?: string | null;
+      }>(
+        'SELECT plan_tier, gate_enabled, gate_threshold, gate_path_rules FROM repos WHERE full_name = ?',
+        [repoFullName]
       );
+      if (repoPolicy) {
+        planTier = normalizePlanTier(repoPolicy.plan_tier);
+        gateEnabled = Boolean(repoPolicy.gate_enabled);
+        if (typeof repoPolicy.gate_threshold === 'number' && Number.isFinite(repoPolicy.gate_threshold)) {
+          gateThreshold = repoPolicy.gate_threshold;
+        }
+        pathRules = normalizeGatePathRules(repoPolicy.gate_path_rules);
+      }
+    } catch {
+      /* gracefully fall back to advisory when policy columns are unavailable */
+    }
+
+    const gate = evaluateGate({
+      riskScore: result.riskScore,
+      changedFiles: filenames,
+      planTier,
+      gateEnabled,
+      gateThreshold,
+      pathRules,
+    });
+
+    const comment = formatPRComment(prNumber, filenames, result, gate);
+
+    // Post Check Run — awaited so Vercel cannot abort it when the serverless
+    // function freezes on response return.
+    if (!dryRun && pr.head?.sha) {
+      try {
+        await postCheckRun(repoFullName, pr.head.sha, prNumber, result, gate, token);
+      } catch (error) {
+        console.warn('[ACIE] Check Run post failed:', (error as Error).message);
+      }
     }
 
     let commentAction: 'created' | 'updated' | 'skipped' = 'skipped';
@@ -743,6 +900,14 @@ async function processEvent(
     let analysisStored = true;
     if (!dryRun) {
       await upsertRepoFromPayload(payload);
+      try {
+        await run(
+          `INSERT INTO usage_events (repo_full_name, event_type) VALUES (?, 'pr_analysis')`,
+          [repoFullName]
+        );
+      } catch {
+        /* usage metering is best-effort */
+      }
       analysisStored =
         (await storeAnalysis({
           repoFullName,
@@ -787,6 +952,8 @@ async function processEvent(
       impactedFiles: result.totalImpactedFiles,
       impactedServices: result.impactedServices.map((service) => service.name),
       entryPointsAffected: result.entryPointsAffected,
+      graphSource,
+      gate,
       analysisStored,
       comment: commentAction,
       commentPreview: dryRun ? comment : undefined,

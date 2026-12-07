@@ -2,13 +2,16 @@
 /**
  * Demo seed script — populates a local database with realistic analysis data
  * so the dashboard looks alive during development.
- * 
- * Usage: pnpm --filter @acie/web tsx scripts/seed-demo.ts
- *        (or run via the web dev server and visit /api/dev/seed)
+ *
+ * Usage:
+ *   1. Sign in once via GitHub OAuth (so your user row exists in `users`)
+ *   2. Run: pnpm dlx tsx scripts/seed-demo.ts
+ *      (or pass SEED_GITHUB_USERNAME=your-login to target a specific user)
  */
 
 import { createClient } from '@libsql/client';
 import crypto from 'crypto';
+import { detectService } from '../packages/engine/src/scoring/service-detection';
 
 const TURSO_DATABASE_URL = process.env.TURSO_DATABASE_URL || 'file:./data/seed.db';
 const TURSO_AUTH_TOKEN = process.env.TURSO_AUTH_TOKEN || '';
@@ -132,32 +135,63 @@ async function seed() {
     );
   `);
 
-  // Seed a demo user
-  const demoUser = await db.execute({
-    sql: `INSERT OR IGNORE INTO users (github_id, username, email, role) VALUES (999999, 'demo-user', 'demo@acie.local', 'developer') RETURNING id`,
-  });
-  const userId = demoUser.rows[0]?.id ?? 1;
-  console.log(`👤 Demo user ID: ${userId}`);
+  // Resolve target user so seeded repos/analyses are visible under the
+  // tenant-scoped dashboard (VISIBLE_REPO_SQL). Prefer SEED_GITHUB_USERNAME,
+  // then the most recent non-demo user, else create/use demo-user.
+  const targetUsername = process.env.SEED_GITHUB_USERNAME?.trim();
+  let userId: number | undefined;
 
-  // Seed installations and repos
-  for (const repo of SAMPLE_REPOS) {
-    // Create installation for each owner if not exists
-    const installId = await db.execute({
-      sql: `INSERT OR IGNORE INTO installations (installation_id, account_login, account_type, repository_count, setup_user_id) 
-            VALUES (?, ?, 'Organization', 1, ?) RETURNING id`,
-      args: [crypto.randomUUID().replace(/-/g, '').slice(0, 10), repo.owner, userId],
+  if (targetUsername) {
+    const found = await db.execute({
+      sql: 'SELECT id FROM users WHERE username = ?',
+      args: [targetUsername],
     });
-    
-    const installationId = installId.rows[0]?.id ?? 
-      (await db.execute({ sql: 'SELECT id FROM installations WHERE account_login = ?', args: [repo.owner] })).rows[0]?.id;
+    userId = found.rows[0]?.id !== undefined ? Number(found.rows[0].id) : undefined;
+    if (!userId) {
+      throw new Error(`User "${targetUsername}" not found in users table. Sign in first via /login.`);
+    }
+  } else {
+    const existingReal = await db.execute(
+      "SELECT id, username FROM users WHERE username != 'demo-user' ORDER BY id DESC LIMIT 1"
+    );
+    if (existingReal.rows[0]?.id !== undefined) {
+      userId = Number(existingReal.rows[0].id);
+      console.log(`👤 Targeting signed-in user: ${existingReal.rows[0].username} (id=${userId})`);
+    }
+  }
 
-    // Create repo
+  if (!userId) {
     await db.execute({
-      sql: `INSERT OR IGNORE INTO repos (installation_id, owner, name, full_name, url, language, is_monorepo, monorepo_tool, created_by_user_id, indexed_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, CURRENT_TIMESTAMP)`,
+      sql: `INSERT OR IGNORE INTO users (github_id, username, email, role) VALUES (999999, 'demo-user', 'demo@acie.local', 'developer')`,
+    });
+    const demoRow = await db.execute("SELECT id FROM users WHERE username = 'demo-user'");
+    userId = Number(demoRow.rows[0]?.id ?? 1);
+    console.log(`👤 Demo user ID: ${userId} (sign in first and re-run to attach to your GitHub user)`);
+  }
+
+  // Seed installations and repos.
+  // installation_id must be numeric (GitHub installation IDs are integers).
+  // repos.installation_id references installations.installation_id (not id),
+  // matching the VISIBLE_REPO_SQL join used by the dashboard.
+  for (const repo of SAMPLE_REPOS) {
+    const installationId = 1000000 + SAMPLE_REPOS.indexOf(repo) + 1;
+
+    await db.execute({
+      sql: `INSERT INTO installations (installation_id, account_login, account_type, repository_count, setup_action, setup_user_id)
+            VALUES (?, ?, 'Organization', 1, 'install', ?)
+            ON CONFLICT(installation_id) DO UPDATE SET setup_user_id = excluded.setup_user_id`,
+      args: [installationId, repo.owner, userId],
+    });
+
+    await db.execute({
+      sql: `INSERT INTO repos (installation_id, owner, name, full_name, url, language, is_monorepo, monorepo_tool, created_by_user_id, indexed_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(full_name) DO UPDATE SET
+              installation_id = excluded.installation_id,
+              created_by_user_id = excluded.created_by_user_id`,
       args: [installationId, repo.owner, repo.name, repo.full_name, `https://github.com/${repo.full_name}`, repo.lang, repo.tool, userId],
     });
-    console.log(`📦 Repo: ${repo.full_name}`);
+    console.log(`📦 Repo: ${repo.full_name} (installation_id=${installationId})`);
   }
 
   // Seed analyses
@@ -237,21 +271,9 @@ async function seed() {
   console.log('');
   console.log('To view in dashboard:');
   console.log('  1. Start dev server: pnpm dev');
-  console.log('  2. Sign in with GitHub (any account)');
-  console.log('  3. Visit http://localhost:3000/repos');
-  console.log('  4. Click a repo → Analysis tab');
-}
-
-function detectService(filePath: string): string {
-  const appsMatch = filePath.match(/(?:apps|packages)\/([^/]+)\//);
-  if (appsMatch) return appsMatch[1];
-  const featureMatch = filePath.match(/features\/([^/]+)\//);
-  if (featureMatch) return featureMatch[1];
-  const moduleMatch = filePath.match(/modules\/([^/]+)\//);
-  if (moduleMatch) return moduleMatch[1];
-  const domainMatch = filePath.match(/src\/([^/]+)\//);
-  if (domainMatch) return domainMatch[1];
-  return 'core';
+  console.log('  2. Sign in with GitHub at http://localhost:3000/login');
+  console.log('  3. If you signed in for the first time, re-run: pnpm dlx tsx scripts/seed-demo.ts');
+  console.log('  4. Visit http://localhost:3000/repos and http://localhost:3000/analysis');
 }
 
 seed().catch(err => {
